@@ -905,6 +905,8 @@ def run_headless(interface_key, version):
     except KeyboardInterrupt:
         print("\nStopping interface...")
         iface.stop()
+    finally:
+        controller.close_application()
     return 0
 
 

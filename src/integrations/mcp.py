@@ -1,10 +1,14 @@
-from ..extensions import NewelleExtension
-from ..tools import Tool, ToolResult 
-import threading 
-import json 
+import asyncio
+import json
 import os
+import threading
 import time
+from contextlib import ExitStack
+
 from gi.repository import GLib
+
+from ..extensions import NewelleExtension
+from ..tools import Tool, ToolResult
 from ..utility.system import is_flatpak, can_escape_sandbox
 
 
@@ -19,6 +23,64 @@ class _CachedTool:
         self.inputSchema = input_schema
 
 
+class _StdioSession:
+    """Keep an MCP subprocess and its session open on the event loop."""
+
+    def __init__(self, params):
+        self._requests = asyncio.Queue()
+        self._closing = False
+        self._cancel_scope = None
+        self.task = asyncio.create_task(self._run(params))
+
+    async def _run(self, params):
+        try:
+            from anyio import CancelScope
+            from mcp import ClientSession
+            from mcp.client.stdio import stdio_client
+            from mcp.types import CONNECTION_CLOSED, ErrorData
+
+            # The SDK's transport and session must enter and exit in this task.
+            async with stdio_client(params) as (read, write):
+                async with ClientSession(read, write) as session:
+                    if self._closing:
+                        return None
+                    # Cancel pending work without interrupting the SDK teardown.
+                    with CancelScope() as scope:
+                        self._cancel_scope = scope
+                        await session.initialize()
+                        while True:
+                            method, args, reply = await self._requests.get()
+                            try:
+                                result = await getattr(session, method)(*args)
+                            except Exception as error:
+                                # A server can reject a request while the connection stays open.
+                                detail = getattr(error, "error", None)
+                                if not isinstance(detail, ErrorData) or detail.code == CONNECTION_CLOSED:
+                                    raise
+                                reply.set_exception(error)
+                            else:
+                                reply.set_result(result)
+        except Exception as error:
+            return error
+        return None
+
+    async def request(self, method, *args):
+        reply = asyncio.get_running_loop().create_future()
+        self._requests.put_nowait((method, args, reply))
+        await asyncio.wait((reply, self.task), return_when=asyncio.FIRST_COMPLETED)
+        if reply.done():
+            return reply.result()
+        error = self.task.result()
+        if error is not None:
+            raise error
+        raise RuntimeError("MCP stdio session closed")
+
+    def stop(self):
+        self._closing = True
+        if not self.task.done() and self._cancel_scope is not None:
+            self._cancel_scope.cancel()
+
+
 class MCPIntegration(NewelleExtension):
     id = "mcp"
     name = "MCP"
@@ -28,7 +90,11 @@ class MCPIntegration(NewelleExtension):
         self.mcp_servers = json.loads(self.settings.get_string("mcp-servers"))
         self.tools = []
         self.tools_dict = {}  # Maps tool_name -> server_info dict
-        self.stdio_sessions = {}  # Keep stdio sessions alive
+        self._stdio_sessions = {}
+        self._stdio_lock = threading.Lock()
+        self._stdio_stack = ExitStack()
+        self._stdio_portal = None
+        self._stdio_closed = False
         self._cache_path = os.path.join(extension_path, "mcp_tool_cache.json")
 
         if self._load_from_cache():
@@ -101,8 +167,47 @@ class MCPIntegration(NewelleExtension):
     def _get_server_identifier(self, server_info):
         """Get a unique identifier for a server"""
         if server_info.get("type") == "stdio":
-            return f"stdio:{server_info.get('command')}:{':'.join(server_info.get('args', []))}"
+            return f"stdio:{server_info.get('command')}:{':'.join(server_info.get('args') or [])}"
         return server_info.get("url", "")
+
+    @staticmethod
+    def _stdio_key(command, args, env):
+        return command, tuple(args or ()), tuple(sorted((env or {}).items()))
+
+    def _stdio_server_key(self, server):
+        return self._stdio_key(server["command"], server.get("args"), server.get("env"))
+
+    async def _request_stdio(self, key, params, method, args):
+        worker = self._stdio_sessions.get(key)
+        if worker is None or worker.task.done():
+            if params is None:
+                return None
+            # A later call can reconnect after a failure without replaying the failed call.
+            worker = self._stdio_sessions[key] = _StdioSession(params)
+        return await worker.request(method, *args)
+
+    async def _close_stdio_sessions(self, key=None):
+        if key is None:
+            workers = list(self._stdio_sessions.values())
+            self._stdio_sessions.clear()
+        else:
+            worker = self._stdio_sessions.pop(key, None)
+            workers = [worker] if worker is not None else []
+        for worker in workers:
+            worker.stop()
+        if workers:
+            await asyncio.gather(*(worker.task for worker in workers))
+
+    def close(self):
+        """Stop all subprocesses owned by this integration."""
+        with self._stdio_lock:
+            self._stdio_closed = True
+            if self._stdio_portal is not None:
+                try:
+                    self._stdio_portal.call(self._close_stdio_sessions)
+                finally:
+                    self._stdio_stack.close()
+                    self._stdio_portal = None
 
     # --- Tool metadata cache ---
 
@@ -218,10 +323,13 @@ class MCPIntegration(NewelleExtension):
 
     def commit_mcp_server(self, server_info, tools):
         """Add a successfully probed server to the live registry."""
+        with self._stdio_lock:
+            if self._stdio_closed:
+                return False
+            self.mcp_servers.append(server_info)
         self.tools.extend(tools)
         for tool in tools:
             self.tools_dict[tool.name] = server_info
-        self.mcp_servers.append(server_info)
         self.ui_controller.require_tool_update()
         self._save_cache()
         return True
@@ -242,7 +350,16 @@ class MCPIntegration(NewelleExtension):
                     clear_oauth_credentials(server.get("url", ""), self._get_config_dir())
                 break
         if server_to_remove:
-            self.mcp_servers.remove(server_to_remove)
+            with self._stdio_lock:
+                self.mcp_servers.remove(server_to_remove)
+                if (
+                    self._stdio_portal is not None
+                    and isinstance(server_to_remove, dict)
+                    and server_to_remove.get("type") == "stdio"
+                ):
+                    self._stdio_portal.call(
+                        self._close_stdio_sessions, self._stdio_server_key(server_to_remove)
+                    )
         self.tools = []
         self.tools_dict = {}
         self.update_tools()
@@ -479,7 +596,6 @@ class MCPIntegration(NewelleExtension):
 
     def sync_get_tools(self, url, headers=None, client_id=None, server_info=None):
         """Synchronous wrapper to get available tools (HTTP)"""
-        import asyncio
         from mcp import ClientSession
         from mcp.client.streamable_http import streamablehttp_client
         
@@ -503,7 +619,6 @@ class MCPIntegration(NewelleExtension):
 
     def sync_call_tool(self, url, tool_name, arguments, headers=None, client_id=None, server_info=None):
         """Synchronous wrapper to call a tool"""
-        import asyncio
         from mcp import ClientSession
         from mcp.client.streamable_http import streamablehttp_client
         
@@ -527,7 +642,19 @@ class MCPIntegration(NewelleExtension):
 
     def sync_get_tools_stdio(self, command, args=None, env=None):
         """Synchronous wrapper to get available tools from stdio server"""
-        import asyncio
+        key = self._stdio_key(command, args, env)
+        with self._stdio_lock:
+            if self._stdio_closed:
+                raise RuntimeError("MCP integration closed")
+            pending = None
+            if self._stdio_portal is not None:
+                pending = self._stdio_portal.start_task_soon(self._request_stdio, key, None, "list_tools", ())
+        if pending is not None:
+            tools = pending.result()
+            if tools is not None:
+                return tools.tools
+
+        # Probes and startup discovery should not leave unused servers running.
         from mcp.client.stdio import stdio_client
         from mcp import ClientSession
 
@@ -538,21 +665,27 @@ class MCPIntegration(NewelleExtension):
                     await session.initialize()
                     tools = await session.list_tools()
                     return tools.tools
-        
+
         return asyncio.run(_async_get_tools())
 
     def sync_call_tool_stdio(self, command, args, env, tool_name, arguments):
-        """Synchronous wrapper to call a tool on stdio server"""
-        import asyncio
-        from mcp.client.stdio import stdio_client
-        from mcp import ClientSession
+        """Run a tool on the server's persistent stdio session."""
+        key = self._stdio_key(command, args, env)
+        params = self._stdio_server_params(command, args, env)
+        with self._stdio_lock:
+            if self._stdio_closed:
+                raise RuntimeError("MCP integration closed")
+            if not any(
+                isinstance(server, dict) and server.get("type") == "stdio"
+                and self._stdio_server_key(server) == key
+                for server in self.mcp_servers
+            ):
+                raise RuntimeError("MCP stdio server not found")
+            if self._stdio_portal is None:
+                from anyio.from_thread import start_blocking_portal
 
-        async def _async_call_tool():
-            server_params = self._stdio_server_params(command, args, env)
-            async with stdio_client(server_params) as (read, write):
-                async with ClientSession(read, write) as session:
-                    await session.initialize()
-                    result = await session.call_tool(tool_name, arguments=arguments)
-                    return result
-        
-        return asyncio.run(_async_call_tool())
+                self._stdio_portal = self._stdio_stack.enter_context(start_blocking_portal(name="MCP stdio"))
+            pending = self._stdio_portal.start_task_soon(
+                self._request_stdio, key, params, "call_tool", (tool_name, arguments),
+            )
+        return pending.result()

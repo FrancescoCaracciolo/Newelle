@@ -1566,6 +1566,9 @@ class NewelleController(WorkspaceController):
         self._closed = True
         self.flush_scheduled_save()
         self.stop_scheduler()
+        mcp_integration = self.get_mcp_integration()
+        if mcp_integration is not None:
+            mcp_integration.close()
         if hasattr(self, "handlers"):
             self.handlers.destroy()
         for settings, connection in self._settings_connections:
@@ -1790,11 +1793,8 @@ class NewelleController(WorkspaceController):
             integration.runtime_controller = self
 
     def get_mcp_integration(self):
-        if self.integrationsloader is not None:
-            for integration in self.integrationsloader.get_extensions():
-                if integration.id == "mcp":
-                    return integration
-        return None
+        loader = getattr(self, "integrationsloader", None)
+        return loader.extensionsmap.get("mcp") if loader is not None else None
     
     def update_mcp_tools(self):
         mcp_integration = self.get_mcp_integration()
