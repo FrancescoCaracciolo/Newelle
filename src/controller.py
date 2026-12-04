@@ -3148,6 +3148,7 @@ class NewelleController(WorkspaceController):
         tools_settings: dict | None = None,
         expanded_tools: set[str] | None = None,
         stop_generation_event: threading.Event | None = None,
+        get_steering_messages: Callable[[], list[str]] | None = None,
     ) -> str:
         """Run LLM with tool support integration.
 
@@ -3178,6 +3179,9 @@ class NewelleController(WorkspaceController):
             expanded_tools: Per-run set of lazy tool schemas already expanded.
             stop_generation_event: Event that ends the turn after the current
                 model/tool operation, used for turn-based subagent messaging.
+            get_steering_messages: Called before each follow-up model request
+                after tool calls. The returned user messages are added to the
+                history so they steer the rest of the response.
 
         Returns:
             Final message from the LLM
@@ -3346,6 +3350,7 @@ class NewelleController(WorkspaceController):
                 # Remove that prompt only from this request-local copy; mutating
                 # ``current_history`` here would corrupt subsequent tool turns.
                 request_history = current_history.copy()
+                current_is_user = iteration == 0
                 if iteration == 0:
                     prompt = current_prompt
                     if current_prompt_index is not None:
@@ -3358,11 +3363,14 @@ class NewelleController(WorkspaceController):
                         prompt = prepend_user_message_context(prompt, context)
                 else:
                     prompt = ""
+                    # Tool context and steering messages follow the tool results.
                     if (
                         request_history
-                        and request_history[-1].get("ToolContext")
+                        and request_history[-1].get("User") == "User"
                     ):
-                        prompt = request_history.pop()["Message"]
+                        prompt_entry = request_history.pop()
+                        prompt = prompt_entry["Message"]
+                        current_is_user = not prompt_entry.get("ToolContext")
                     else:
                         for i in range(len(request_history) - 1, -1, -1):
                             if request_history[i]["User"] == "Console":
@@ -3379,7 +3387,7 @@ class NewelleController(WorkspaceController):
                 request_history = self._apply_user_message_prompts(request_history)
                 send_history, _ = self._trim_context(
                     request_history, request_system_prompt, prompt,
-                    chat_id=chat_id, current_is_user=iteration == 0,
+                    chat_id=chat_id, current_is_user=current_is_user,
                     similarity_query=self.audio_input.audio_context_query(prompt, audio_turn),
                 )
 
@@ -3640,6 +3648,19 @@ class NewelleController(WorkspaceController):
                 if tool_call_count >= max_tool_calls:
                     final_synthesis_turn = True
                     cont = True
+                if cont and get_steering_messages is not None:
+                    steering_messages = get_steering_messages() or []
+                    for steering_message in steering_messages:
+                        steering_entry = {
+                            "User": "User",
+                            "Message": steering_message,
+                            "UUID": int(uuid_lib.uuid4()),
+                        }
+                        current_history.append(steering_entry)
+                        if save_chat:
+                            self.chats[chat_id]["chat"].append(dict(steering_entry))
+                    if steering_messages and save_chat:
+                        self.schedule_save()
                 iteration += 1
             
             # Let extensions/integrations postprocess the final response,
