@@ -1451,7 +1451,11 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
                 silence_duration=self.controller.newelle_settings.wakeword_silence_duration,
                 energy_threshold=self.controller.newelle_settings.wakeword_energy_threshold,
                 callback=self.on_wakeword_detected,
-                activation_callback=self.on_wakeword_voice_mode if self.controller.newelle_settings.wakeword_voice_mode else None,
+                activation_callback=(
+                    self.on_wakeword_voice_mode
+                    if self.controller.newelle_settings.wakeword_voice_pill != "never"
+                    else None
+                ),
                 audio_callback=self.on_wakeword_audio if self.controller.settings.get_boolean("direct-audio-input") else None,
                 on_speech_started=self.on_wakeword_speech_started,
                 on_transcribing=self.on_wakeword_transcribing,
@@ -1530,15 +1534,21 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
         return self.controller.settings.get_string("wakeword-message-action") == "steer"
 
     def on_wakeword_voice_mode(self):
-        """Open the voice pill once and let it take over wakeword capture."""
-        if not self.wakeword_listening or not self.controller.newelle_settings.wakeword_voice_mode:
-            return GLib.SOURCE_REMOVE
+        """Return True if the wakeword is handled by the voice pill."""
+        mode = self.controller.newelle_settings.wakeword_voice_pill
+        if not self.wakeword_listening or mode == "never":
+            return False
         app = self.get_application()
+        if app is None:
+            return False
         # Opening voice mode normally toggles it; repeated detections must not
         # close a pill that has already opened or is releasing its microphone.
-        if getattr(app, "voice_win", None) is None:
-            app.show_voice_mode(main_window=self, initial_steer=self._wakeword_steers())
-        return GLib.SOURCE_REMOVE
+        if getattr(app, "voice_win", None) is not None:
+            return True
+        if mode == "when-unfocused" and any(window.is_active() for window in Gtk.Window.list_toplevels()):
+            return False
+        app.show_voice_mode(main_window=self, initial_steer=self._wakeword_steers())
+        return True
 
     def _is_tts_playing(self):
         """Called from the wakeword detector thread."""

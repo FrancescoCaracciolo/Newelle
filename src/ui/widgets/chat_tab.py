@@ -1590,6 +1590,7 @@ class ChatTab(Gtk.Box):
         self.streaming_box = None
 
         if message_widget is not None:
+            message_widget.native_tool_scope = data.get('native_tool_scope')
             message_widget.finish_streaming()
             if self.chat_history.finish_compact_message(message_widget):
                 self.chat_history.remove_message_widget(message_widget)

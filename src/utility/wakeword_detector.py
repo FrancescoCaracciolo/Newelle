@@ -64,7 +64,7 @@ class WakewordDetector:
             secondary_stt_handler: Optional secondary STTHandler for quick wakeword check (secondary-stt mode)
             wakeword_handler: Optional specialized wakeword detection handler (openwakeword mode)
             secondary_stt_check_duration: Seconds of audio to check with secondary STT (default 2.0)
-            activation_callback: Optional main-loop callback to activate voice mode without transcribing a command
+            activation_callback: Optional main-loop callback returning True if voice mode handles the wakeword
             tts_interrupt_callback: Optional main-loop callback that stops the TTS playback. Enables TTS interruption
             is_tts_playing: Callable returning True while TTS is playing
             stop_words: Comma-separated words that stop the TTS playback without the wakeword
@@ -385,6 +385,30 @@ class WakewordDetector:
             print(f"WakewordDetector: Wakeword handler error: {e}")
             return None
 
+    def _activate_voice_mode(self):
+        """Let the main loop check focus before deciding how to handle the wakeword."""
+        if self.activation_callback is None:
+            return False
+
+        finished = threading.Event()
+        handled = False
+
+        def activate():
+            nonlocal handled
+            try:
+                if self.running:
+                    handled = self.activation_callback()
+            finally:
+                finished.set()
+            return GLib.SOURCE_REMOVE
+
+        GLib.idle_add(activate)
+        # Stopping the detector must also unblock it when GTK is shutting down.
+        while self.running:
+            if finished.wait(0.05):
+                return handled or not self.running
+        return True
+
     def _process_speech(self, frames):
         """Process detected speech segment
 
@@ -421,13 +445,13 @@ class WakewordDetector:
             if not self._save_to_wav(frames, temp_file_path):
                 return
 
+            wakeword_detected = False
             # Wakeword handler workflow: use specialized wakeword detection model
             if self.wakeword_handler is not None:
                 print("WakewordDetector: Checking with wakeword handler")
                 wakeword_result = self._transcribe_audio_wakeword(temp_file_path)
                 
                 # Check if wakeword was detected by the specialized model
-                wakeword_detected = False
                 matched_wakeword = None
                 if wakeword_result:
                     result_lower = wakeword_result.lower()
@@ -448,8 +472,7 @@ class WakewordDetector:
                 if wakeword_detected:
                     if tts_playing:
                         self._interrupt_tts()
-                    if self.activation_callback:
-                        GLib.idle_add(self.activation_callback)
+                    if self._activate_voice_mode():
                         return
                     if self.audio_callback:
                         self.audio_callback(temp_file_path)
@@ -488,7 +511,6 @@ class WakewordDetector:
                     secondary_result = self._transcribe_audio_secondary(temp_file_secondary)
 
                     # Check for wakeword in secondary transcription
-                    wakeword_detected = False
                     if secondary_result:
                         result_lower = secondary_result.lower()
                         for wakeword in self.wakewords:
@@ -501,8 +523,7 @@ class WakewordDetector:
                     if wakeword_detected:
                         if tts_playing:
                             self._interrupt_tts()
-                        if self.activation_callback:
-                            GLib.idle_add(self.activation_callback)
+                        if self._activate_voice_mode():
                             return
                         if self.audio_callback:
                             self.audio_callback(temp_file_path)
@@ -531,8 +552,7 @@ class WakewordDetector:
                 if matched_wakeword:
                     if tts_playing:
                         self._interrupt_tts()
-                    if self.activation_callback:
-                        GLib.idle_add(self.activation_callback)
+                    if not wakeword_detected and self._activate_voice_mode():
                         return
                     if self.audio_callback:
                         self.audio_callback(temp_file_path)

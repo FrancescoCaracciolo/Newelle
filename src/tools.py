@@ -1,10 +1,16 @@
 from typing import Any, Callable, Dict, List, Optional
+import gettext
 import inspect
 import threading
 import json
 from gi.repository import GLib
 
 from .utility.message_chunk import normalize_tool_arguments
+from .utility.util import parse_tool_console_message
+
+_ = gettext.gettext
+TOOL_SEARCH = "tool_search"
+CALL_TOOL = "call_tool"
 
 
 class InteractionOption:
@@ -371,8 +377,7 @@ class ToolRegistry:
                             and per-tool lazy_load overrides).
             expanded_tools: Optional set of tool names whose schema has already been
                                 fetched via ``tool_search``. These are always emitted with
-                                their full parameters — needed so that, once discovered,
-                                a tool can actually be invoked through native tool calling.
+                                their full parameters for legacy text-mode discovery.
         """
         
         available_tools = []
@@ -459,6 +464,165 @@ class ToolRegistry:
                     pass
             new_prompts.append(prompt)
         return new_prompts
+
+
+class NativeToolScope:
+    """The enabled tools and stable native declarations for a request."""
+
+    def __init__(self, registry: ToolRegistry, enabled_names, tool_settings: dict):
+        self.tools = {
+            tool.name: tool for tool in registry.get_all_tools()
+            if tool.name in enabled_names and tool.name not in (TOOL_SEARCH, CALL_TOOL)
+        }
+        self.direct_definitions = {}
+        self.deferred = set()
+        self._known_schemas = set()
+        for name, tool in self.tools.items():
+            if registry.is_lazy_tool(name, tool_settings):
+                self.deferred.add(name)
+                continue
+            definition = self._definition(tool)
+            override = tool_settings.get(name, {}).get("custom_prompt")
+            if override:
+                try:
+                    custom = json.loads(override)
+                    if isinstance(custom, dict):
+                        definition = {**definition, **custom, "name": name}
+                except (ValueError, TypeError):
+                    pass
+            self.direct_definitions[name] = definition
+
+    @staticmethod
+    def _definition(tool: Tool) -> dict:
+        return {"name": tool.name, "description": tool.description, "parameters": tool.schema}
+
+    def set_request_history(self, history):
+        """Track schemas in the context sent to the model, including prior fallbacks."""
+        self._known_schemas.clear()
+        for entry in history:
+            if entry.get("User") != "Console":
+                continue
+            reply = parse_tool_console_message(entry.get("Message", ""))
+            if reply is None or reply[0] not in (TOOL_SEARCH, CALL_TOOL):
+                continue
+            try:
+                content = json.loads(reply[2])
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(content, dict):
+                continue
+            schema = content if reply[0] == TOOL_SEARCH else content.get("schema")
+            if isinstance(schema, dict) and isinstance(schema.get("parameters"), dict):
+                target = schema.get("name")
+                if isinstance(target, str) and target in self.tools:
+                    self._known_schemas.add(target)
+
+    def fallback_schema(self, name: str, arguments: dict) -> dict | None:
+        """Get the schema to include when a wrapper call skips discovery."""
+        if name != CALL_TOOL or not self.deferred:
+            return None
+        target = arguments.get("tool_name")
+        if isinstance(target, str) and target in self.tools and target not in self._known_schemas:
+            return self._definition(self.tools[target])
+        return None
+
+    @staticmethod
+    def format_output(output, schema: dict | None):
+        if schema is None:
+            return output
+        return json.dumps({"schema": schema, "result": output}, ensure_ascii=False, default=str)
+
+    def get_prompt(self) -> str:
+        definitions = [self.direct_definitions[name] for name in sorted(self.direct_definitions)]
+        if self.deferred:
+            catalog = "\n".join(f"- {name}: {self.tools[name].description}" for name in sorted(self.deferred))
+            name_property = {"type": "string", "description": "Exact name of an available tool."}
+            definitions.extend([
+                {
+                    "name": TOOL_SEARCH,
+                    "description": "Return the parameter schema for one available tool. Deferred tools:\n" + catalog,
+                    "parameters": {"type": "object", "properties": {"tool_name": name_property}, "required": ["tool_name"]},
+                },
+                {
+                    "name": CALL_TOOL,
+                    "description": (
+                        "Run a deferred tool. First call tool_search with its exact name. Then call "
+                        "call_tool with that name and the arguments object described by the returned schema. "
+                        "If you skip discovery, the result also includes the schema. "
+                        'For example, if weather takes city, use {"tool_name":"weather",'
+                        '"arguments":{"city":"Rome"}}. Call tools that already have a native definition directly.'
+                    ),
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "tool_name": name_property,
+                            "arguments": {"type": "object", "additionalProperties": True},
+                        },
+                        "required": ["tool_name", "arguments"],
+                        "additionalProperties": False,
+                    },
+                    "strict": False,
+                },
+            ])
+        if not definitions:
+            return ""
+        # Keep user-defined descriptions from accidentally closing the catalog block.
+        catalog_json = json.dumps(definitions, indent=2).replace("</tools>", r"<\/tools>")
+        return f"<tools>\n{catalog_json}\n</tools>"
+
+    def resolve(self, name: str, arguments: dict, *, fallback_schema: dict | None = None) -> tuple[Tool, dict]:
+        """Resolve a provider call before dispatch, keeping its wire name separate."""
+        if not isinstance(name, str):
+            raise ValueError("Tool name must be a string")
+        if not isinstance(arguments, dict):
+            raise ValueError("Tool arguments must be a JSON object")
+        if name in (TOOL_SEARCH, CALL_TOOL):
+            if not self.deferred:
+                raise ValueError(f"Tool '{name}' is not available")
+            allowed_fields = {"tool_name", "arguments"} if name == CALL_TOOL else {"tool_name"}
+            if arguments.keys() - allowed_fields:
+                raise ValueError(f"Unexpected arguments for '{name}'")
+            target = arguments.get("tool_name")
+            if not isinstance(target, str) or target not in self.tools:
+                raise ValueError("tool_name must be the name of an available tool")
+            tool = self.tools[target]
+            if name == TOOL_SEARCH:
+                definition = self.direct_definitions.get(target) or self._definition(tool)
+
+                def return_schema():
+                    result = ToolResult()
+                    result.set_output(json.dumps(definition, ensure_ascii=False))
+                    return result
+
+                return Tool(TOOL_SEARCH, "", return_schema, title=_("Tool Search")), {}
+
+            payload = arguments.get("arguments")
+            if not isinstance(payload, dict):
+                raise ValueError("arguments must be a JSON object")
+            parameters = fallback_schema["parameters"] if fallback_schema is not None else tool.schema
+            self._validate_arguments(parameters, payload)
+            return tool, payload
+
+        if name in self.deferred:
+            raise ValueError(f"Use tool_search and then call_tool to call '{name}'")
+        if name not in self.tools:
+            raise ValueError(f"Tool '{name}' is not available")
+        return self.tools[name], arguments
+
+    @staticmethod
+    def _validate_arguments(schema: dict, arguments: dict):
+        from jsonschema.validators import Draft202012Validator, validator_for
+        from referencing import Registry
+
+        for field in ("msg_uuid", "tool_uuid", "chat_id"):
+            if field in arguments:
+                raise ValueError(f"arguments.{field} is managed by Newelle")
+        validator = validator_for(schema, default=Draft202012Validator)
+        # Only resolve references supplied by the tool schema itself.
+        error = next(validator(schema, registry=Registry()).iter_errors(arguments), None)
+        if error is not None:
+            path = "arguments" + error.json_path[1:]
+            raise ValueError(f"{path}: {error.message}")
 
 
 def tool(name: str, description: str, run_on_main_thread: bool = False, title: str = None, prompt_editable: bool = True, restore_func: Callable = None, default_on: bool = True, tools_group: str = None, icon_name: str = None):

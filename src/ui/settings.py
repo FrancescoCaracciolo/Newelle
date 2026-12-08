@@ -274,12 +274,21 @@ class Settings(Adw.Window):
                            Gio.SettingsBindFlags.DEFAULT)
         self.wakeword_row.add_action(wakeword_enabled)
 
-        voice_mode_row = Adw.SwitchRow(
+        voice_mode_row = Adw.ComboRow(
             title=_("Open voice pill"),
             subtitle=_("Say the wakeword, then speak your request when the voice pill opens"),
         )
-        self.settings.bind("wakeword-voice-mode", voice_mode_row, "active",
-                           Gio.SettingsBindFlags.DEFAULT)
+        voice_pill_options = (
+            (_("Never"), "never"),
+            (_("When Unfocused"), "when-unfocused"),
+            (_("Always"), "always"),
+        )
+        voice_pill_helper = ComboRowHelper(
+            voice_mode_row, voice_pill_options, self.settings.get_string("wakeword-voice-pill")
+        )
+        voice_pill_helper.connect(
+            "changed", lambda _helper, value: self.settings.set_string("wakeword-voice-pill", value)
+        )
         self.wakeword_row.add_row(voice_mode_row)
 
         self.wakeword_row.add_row(self._voice_message_action_row(
