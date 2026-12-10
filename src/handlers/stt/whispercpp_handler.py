@@ -127,10 +127,13 @@ class WhisperCPPHandler(STTHandler):
 
     def get_extra_settings(self) -> list:
         installed_models = self.get_models()
+        backend_installed = self.is_gpu_installed()
         settings = [
-            ExtraSettings.InfoSetting(
+            ExtraSettings.InfoButtonSetting(
                 "installed_backend_status", _("Installed built-in backend"),
                 get_local_backend_label(self),
+                self.show_install_dialog,
+                label=_("Reinstall") if backend_installed else _("Install"),
             ),
             {
                 "key": "model",
@@ -164,11 +167,7 @@ class WhisperCPPHandler(STTHandler):
             ExtraSettings.ButtonSetting("library", _("Browse All Models"), _("Open the model library browser"), self.open_model_library, label=_("Model Library"))
         )
 
-        if not self.is_gpu_installed():
-            settings.append(
-                ExtraSettings.ButtonSetting("install", _("Install WhisperCPP (Hardware Acceleration)"), _("Build whisper.cpp with hardware acceleration"), self.show_install_dialog, label=_("Install"))
-            )
-        else:
+        if backend_installed:
             settings.extend([
                 ExtraSettings.ToggleSetting("gpu_acceleration", _("Hardware Acceleration"), _("Enable hardware acceleration"), False),
             ])
@@ -176,9 +175,6 @@ class WhisperCPPHandler(STTHandler):
                 settings.append(
                     ExtraSettings.ToggleSetting("use_system_server", _("Use System whisper-server"), _("Use system-installed whisper-server instead of built-in (requires whisper-server on host and sandbox escape)"), False)
                 )
-            settings.append(
-                ExtraSettings.ButtonSetting("reinstall", _("Reinstall"), _("Rebuild whisper.cpp"), self.show_install_dialog, label=_("Reinstall"))
-            )
 
         return settings
 
