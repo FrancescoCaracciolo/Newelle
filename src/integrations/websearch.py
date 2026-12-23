@@ -42,8 +42,15 @@ class WebsearchIntegration(NewelleExtension):
 
     def get_commands(self) -> list:
         return [Command(
-            "websearch", "Perform a search query on the internet.", self.search, restore_func=self.restore_search, icon_name="system-search-symbolic"
+            "websearch", "Perform a search query on the internet.", self.search_command, restore_func=self.restore_search, icon_name="system-search-symbolic"
         )]
+
+    def search_command(self, query: str, only_links: bool = False, max_results: int = 5, msg_uuid=None):
+        if not self.runtime_controller.get_variable("search"):
+            result = ToolResult()
+            result.set_output(_("The Search tool is disabled."))
+            return result
+        return self.search(query, tool_uuid=msg_uuid, only_links=only_links, max_results=max_results)
 
     def get_replace_codeblocks_langs(self) -> list:
         return ["search"]
@@ -115,7 +122,7 @@ class WebsearchIntegration(NewelleExtension):
     def postprocess_history(self, history: list, bot_response: str) -> tuple[list, str]:
         chunks = get_message_chunks(bot_response)
         for chunk in chunks:
-            if chunk.type == "codeblock" and chunk.lang == "search":
+            if chunk.type == "codeblock" and chunk.lang == "search" and self.runtime_controller.get_variable("search"):
                 bot_response = "```search\n" + chunk.text + "\n```"
                 break
         return history, bot_response

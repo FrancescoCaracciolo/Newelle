@@ -209,16 +209,13 @@ class Settings(Adw.Window):
            tts_program.add_row(row)
         
         # Build the Web Search settings
-        web_enabled = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.settings.bind("websearch-on", web_enabled, 'active', Gio.SettingsBindFlags.DEFAULT)
-        tts_program = Adw.ExpanderRow(title=_('Web Search'), subtitle=_("Search information on the Web"))
-        tts_program.add_action(web_enabled)
-        self.KNOWLEDGE.add(tts_program)
+        websearch_row = Adw.ExpanderRow(title=_('Web Search'), subtitle=_("Search information on the Web"))
+        self.KNOWLEDGE.add(websearch_row)
         group = Gtk.CheckButton()
         selected = self.settings.get_string("websearch-model")
         for key in AVAILABLE_WEBSEARCH:
-           row = self.build_row(AVAILABLE_WEBSEARCH, key, selected, group) 
-           tts_program.add_row(row)
+            row = self.build_row(AVAILABLE_WEBSEARCH, key, selected, group)
+            websearch_row.add_row(row)
         # Build the Image Generator settings
         image_generator_row = Adw.ExpanderRow(title=_('Image Generator'), subtitle=_("Choose which image generation engine to use"))
         self.KNOWLEDGE.add(image_generator_row)

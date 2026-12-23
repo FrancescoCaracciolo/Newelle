@@ -78,9 +78,6 @@ class ReplaceHelper:
         for tool_name, settings in tools_settings.items():
              if "enabled" in settings:
                  enabled_tools[tool_name] = settings["enabled"]
-        # Link websearch setting with the search tool
-        if not newelle_settings.websearch_on:
-            enabled_tools["search"] = False
         # Apply the active Mode's tool overrides (enable/remove/no_change) so
         # that the {TOOLS} prompt and get_enabled_tools() stay consistent.
         mode_manager = context["mode_manager"] if context else getattr(controller, "mode_manager", None)

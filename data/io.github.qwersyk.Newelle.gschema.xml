@@ -163,9 +163,6 @@
 	      <key name="memory-settings" type="s">
             <default>"{}"</default>
         </key>
-        <key name="websearch-on" type="b">
-          <default>true</default>
-        </key>
         <key name="websearch-settings" type="s">
           <default>"{}"</default>
         </key>

@@ -825,7 +825,7 @@ SETTINGS_GROUPS = {
         },
         "websearch": {
             "title": _("Websearch"),
-            "settings": ["websearch-on", "websearch-settings", "websearch-model"],
+            "settings": ["websearch-settings", "websearch-model"],
             "description": _("Websearch settings"),
         },
         "image_generator": {

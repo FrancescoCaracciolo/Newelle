@@ -1924,10 +1924,6 @@ class NewelleController(WorkspaceController):
             if tool.name in tools_settings and "enabled" in tools_settings[tool.name]:
                 is_enabled = tools_settings[tool.name]["enabled"]
 
-            # Special case: search tool is disabled if websearch is off
-            if tool.name == "search" and not request_settings.websearch_on:
-                is_enabled = False
-
             # Apply the active Mode's tool override (enable/remove/no_change)
             mode_manager = request_context.get("mode_manager") if request_context else getattr(self, "mode_manager", None)
             if mode_manager is not None:
@@ -2439,6 +2435,8 @@ class NewelleController(WorkspaceController):
         mode_name: str | None = None,
         skill_manager: SkillManager | None = None,
     ):
+        if name == "websearch_on":  # Legacy custom prompt variable
+            name = "search"
         tools = self.tools.get_all_tools()
         for tool in tools:
             if tool.name == name:
@@ -2452,8 +2450,6 @@ class NewelleController(WorkspaceController):
             return request_settings.virtualization and is_flatpak()
         elif name == "auto_run":
             return request_settings.auto_run
-        elif name == "websearch_on":
-            return request_settings.websearch_on
         elif name == "rag_on":
             return request_settings.rag_on_documents
         elif name == "local_folder":
@@ -2751,8 +2747,6 @@ class NewelleController(WorkspaceController):
             enabled = tool.default_on
             if tool.name in tools_settings and "enabled" in tools_settings[tool.name]:
                 enabled = tools_settings[tool.name]["enabled"]
-            if tool.name == "search" and not request_settings.websearch_on:
-                enabled = False
             if mode_manager is not None:
                 enabled = mode_manager.resolve_tool_enabled(
                     tool.name, enabled, mode_name
@@ -3940,7 +3934,6 @@ class NewelleSettings:
         self.zoom = self.settings.get_int("zoom")
         self.send_on_enter = self.settings.get_boolean("send-on-enter")
         self.max_run_times = self.settings.get_int("max-run-times")
-        self.websearch_on = self.settings.get_boolean("websearch-on")
         self.websearch_model = self.settings.get_string("websearch-model")
         self.websearch_settings = self.settings.get_string("websearch-settings")
         self.parallel_tool_execution = settings.get_boolean("parallel-tool-execution")
@@ -4115,7 +4108,7 @@ class NewelleSettings:
             reloads.append(ReloadType.RELOAD_CHAT)
         if self.reverse_order != new_settings.reverse_order:
             reloads.append(ReloadType.RELOAD_CHAT_LIST)
-        if self.websearch_on != new_settings.websearch_on or self.websearch_model != new_settings.websearch_model or self.websearch_settings != new_settings.websearch_settings:
+        if self.websearch_model != new_settings.websearch_model or self.websearch_settings != new_settings.websearch_settings:
             reloads.append(ReloadType.WEBSEARCH)
         if self.mcp_servers != new_settings.mcp_servers or self.tools_settings != new_settings.tools_settings or self.skills_settings != new_settings.skills_settings or self.subagents_settings != new_settings.subagents_settings:
             reloads.append(ReloadType.TOOLS)

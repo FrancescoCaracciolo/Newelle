@@ -973,6 +973,8 @@ class Message(Gtk.Box):
         text = chunk.text
         
         codeblocks = {**self.controller.extensionloader.codeblocks, **self.controller.integrationsloader.codeblocks}
+        if lang == "search" and lang in codeblocks and not restore and not self.controller.get_variable("search"):
+            codeblocks.pop(lang, None)
 
         # While streaming, keep extension codeblocks as plain code and render
         # extension widgets only after the final pass.

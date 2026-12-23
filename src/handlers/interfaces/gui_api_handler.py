@@ -727,8 +727,6 @@ class GUIAPIInterface(Interface):
                 is_enabled = tool.default_on
                 if tool.name in tools_settings and "enabled" in tools_settings[tool.name]:
                     is_enabled = tools_settings[tool.name]["enabled"]
-                if tool.name == "search" and hasattr(controller, 'newelle_settings') and not controller.newelle_settings.websearch_on:
-                    is_enabled = False
                 # The tools panel manages the Normal (profile) configuration;
                 # the active Mode may still override the value at runtime.
                 mode_override = None
@@ -1436,7 +1434,6 @@ class GUIAPIInterface(Interface):
                     "providers": AVAILABLE_WEBSEARCH,
                     "provider_key": "websearch-model",
                     "settings_key": "websearch-settings",
-                    "enabled_key": "websearch-on",
                 },
                 "secondary-llm": {
                     "providers": AVAILABLE_LLMS,

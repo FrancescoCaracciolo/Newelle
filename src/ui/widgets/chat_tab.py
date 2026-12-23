@@ -866,7 +866,7 @@ class ChatTab(Gtk.Box):
             {"setting_name": "rag-on", "title": _("Local Documents")},
             {"setting_name": "memory-on", "title": _("Long Term Memory")},
             {"setting_name": "tts-on", "title": _("TTS")},
-            {"setting_name": "websearch-on", "title": _("Web search")},
+            {"setting_name": "wakeword-on", "title": _("Wakeword Detection")},
         ]
         
         # Only add virtualization option if running in Flatpak
@@ -885,12 +885,9 @@ class ChatTab(Gtk.Box):
             row.append(label)
             
             switch = Gtk.Switch()
-            switch.set_active(self.controller.settings.get_boolean(entry["setting_name"]))
-            
-            def on_switch_toggled(switch, _, setting_name=entry["setting_name"]):
-                self.controller.settings.set_boolean(setting_name, switch.get_active())
-            
-            switch.connect("notify::active", on_switch_toggled)
+            self.controller.settings.bind(
+                entry["setting_name"], switch, "active", Gio.SettingsBindFlags.DEFAULT
+            )
             row.append(switch)
             container.append(row)
         
@@ -901,7 +898,7 @@ class ChatTab(Gtk.Box):
         
     def _update_toggles(self, *_):
         """Update settings when quick toggles popover is closed."""
-        self.controller.update_settings()
+        self.window.update_toggles()
 
     def _build_thinking_control(self):
         """Build the thinking-effort MenuButton (hidden unless the model opts in).

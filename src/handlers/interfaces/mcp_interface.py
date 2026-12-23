@@ -167,8 +167,8 @@ class MCPInterface(Interface):
     def _is_tool_enabled(self, tool) -> bool:
         """Whether *tool* counts as enabled in Newelle right now.
 
-        Delegates to the controller so the global tools settings, the
-        websearch toggle and the active Mode overrides apply exactly as they
+        Delegates to the controller so the global tools settings and the
+        active Mode overrides apply exactly as they
         do for the internal LLM. Only consulted when the only-enabled setting
         is on; otherwise every registered tool counts as enabled.
         """
