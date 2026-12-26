@@ -1,7 +1,10 @@
+import base64
 import os
 import re
 import json
 import copy
+import tempfile
+from pathlib import Path
 
 from .modes import ENABLE, REMOVE
 
@@ -129,6 +132,60 @@ class SkillManager:
                 skill = self._parse_skill(entry, skills_dir)
                 if skill is not None and skill.name not in self.skills:
                     self.skills[skill.name] = skill
+
+    def export_files(self, skills_settings):
+        def collect(directory, prefix=""):
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    path = prefix + entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        yield from collect(entry.path, path + "/")
+                    elif entry.is_file(follow_symlinks=False):
+                        with open(entry.path, "rb") as file:
+                            yield path, base64.b64encode(file.read()).decode("ascii")
+
+        self.discover()
+        files = {}
+        for name, skill in self.skills.items():
+            if not skills_settings.get(name, {}).get("enabled", True):
+                continue
+            root = os.path.realpath(skill.source_dir)
+            directory = os.path.join(root, os.path.relpath(skill.base_dir, skill.source_dir))
+            if os.path.realpath(directory) != directory or os.path.islink(skill.location):
+                continue
+            files[name] = dict(collect(directory))
+        return files
+
+    def import_files(self, files, destination):
+        if not isinstance(files, dict):
+            raise ValueError("Invalid skill files")
+        self.discover()
+        root = Path(destination)
+        root.mkdir(parents=True, exist_ok=True)
+        # Validate the entire bundle before making any skill available.
+        with tempfile.TemporaryDirectory(dir=root) as staging:
+            for name, entries in files.items():
+                if not name or name in (".", "..") or name in SKIP_DIRS or "/" in name or "\\" in name:
+                    raise ValueError("Invalid skill name")
+                if name in self.skills or os.path.lexists(root / name):
+                    continue
+                if not isinstance(entries, dict) or "SKILL.md" not in entries:
+                    raise ValueError("Missing SKILL.md")
+                folder = Path(staging) / name
+                for relative, data in entries.items():
+                    if "\\" in relative or any(part in ("", ".", "..") for part in relative.split("/")):
+                        raise ValueError("Invalid skill file path")
+                    if not isinstance(data, str):
+                        raise ValueError("Invalid skill file content")
+                    path = folder / relative
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(base64.b64decode(data, validate=True))
+                skill = self._parse_skill(str(folder / "SKILL.md"))
+                if not skill or skill.name != name:
+                    raise ValueError("Invalid SKILL.md")
+            for folder in Path(staging).iterdir():
+                folder.rename(root / folder.name)
+        self.discover()
 
     def _walk_skills(self, root, max_depth):
         """Yield paths to SKILL.md files within max_depth levels."""

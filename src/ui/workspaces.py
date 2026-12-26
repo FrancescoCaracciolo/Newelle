@@ -436,6 +436,25 @@ class WorkspaceWindow:
             self.workspace_toast(notice)
             self.controller.workspace_path_notice = None
 
+    def show_chat_recovery_notice(self):
+        store = self.controller.workspace_storage.chat_store
+        recovery = store.recovery
+        if recovery is None:
+            return
+        store.recovery = None
+        if recovery["backup"] is not None:
+            body = _("The chat history could not be read, so it was restored from the backup of {date}. Later changes are missing.").format(
+                date=recovery["backup"].astimezone().strftime("%x %X"))
+        elif recovery["legacy"]:
+            body = _("The chat history could not be read, so the chats saved by an older version of Newelle were imported again. Later changes are missing.")
+        else:
+            body = _("The chat history could not be read and no usable backup was found.")
+        if recovery["damaged"] is not None:
+            body += "\n\n" + _("The damaged file was kept at {path}").format(path=recovery["damaged"])
+        dialog = Adw.AlertDialog(heading=_("Chat history recovery"), body=body)
+        dialog.add_response("close", _("Close"))
+        dialog.present(self)
+
     def remember_chat_profile(self, chat_id):
         if self._workspace_ui_switching or self.controller.workspace_switching:
             return False

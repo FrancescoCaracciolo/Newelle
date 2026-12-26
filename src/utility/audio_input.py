@@ -1,7 +1,7 @@
 """Controller-owned recording lifetime and optional transcription.
 
 Only plain Audio metadata is persisted. Workers, callbacks and retrieval snapshots
-belong to a particular request and never enter the pickle or provider payload.
+belong to a particular request and never enter the saved history or provider payload.
 """
 import copy
 import gettext

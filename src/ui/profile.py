@@ -80,7 +80,13 @@ class ProfileDialog(Adw.PreferencesDialog):
             image = None
             self.import_group = Adw.PreferencesGroup(title=_("Import Profile"))
             self.page.add(self.import_group)
-            self.import_button = Gtk.Button(label=_("Import Profile"))
+            self.import_skills = Adw.SwitchRow(
+                title=_("Also import skill files"),
+                subtitle=_("Install missing skills from this profile. Only import files you trust."),
+                active=False,
+            )
+            self.import_group.add(self.import_skills)
+            self.import_button = Gtk.Button(label=_("Import Profile"), margin_top=12)
             self.import_button.connect("clicked", self.import_profile)
             self.import_group.add(self.import_button)
         else:
@@ -102,6 +108,12 @@ class ProfileDialog(Adw.PreferencesDialog):
             self.password_row.add_suffix(self.export_password)
             self.export_group.add(self.password_row)
             self.export_group.add(self.propic_row)
+            self.export_skills = Adw.SwitchRow(
+                title=_("Also export skill files"),
+                subtitle=_("Include all files from enabled skills, including hidden files"),
+                active=False,
+            )
+            self.export_group.add(self.export_skills)
 
             self.export_button_group = Adw.PreferencesGroup()
             self.page.add(self.export_button_group)
@@ -202,8 +214,13 @@ class ProfileDialog(Adw.PreferencesDialog):
 
         if file is not None:
             path = file.get_path()
-            js = json.loads(open(path).read())
-            self.parent.controller.import_profile(js)
+            try:
+                with open(path) as f:
+                    js = json.load(f)
+                self.parent.controller.import_profile(js, import_skills=self.import_skills.get_active())
+            except (OSError, ValueError) as error:
+                self.add_toast(Adw.Toast(title=_("Could not import profile: {0}").format(error)))
+                return
             self.parent.reload_profiles()
             self.close()
             
@@ -217,9 +234,17 @@ class ProfileDialog(Adw.PreferencesDialog):
 
         if file is not None:
             path = file.get_path()
-            with open(path, "w") as f:
-                
-                json.dump(self.parent.controller.export_profile(self.original_name, self.export_password.get_active(), self.export_propic.get_active()), f)
+            try:
+                profile = self.parent.controller.export_profile(
+                    self.original_name,
+                    self.export_password.get_active(),
+                    self.export_propic.get_active(),
+                    export_skills=self.export_skills.get_active(),
+                )
+                with open(path, "w") as f:
+                    json.dump(profile, f)
+            except (OSError, ValueError) as error:
+                self.add_toast(Adw.Toast(title=_("Could not export profile: {0}").format(error)))
         
     def build_settings_group(self, edit=False):
         self.settings_switches = {}

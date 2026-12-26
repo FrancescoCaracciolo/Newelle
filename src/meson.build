@@ -280,6 +280,7 @@ utility_sources = [
   'utility/vad.py',
   'utility/force_sync.py',
   'utility/file_search.py',
+  'utility/chat_store.py',
   'utility/context_manager.py',
   'utility/usage_tracker.py',
   'utility/source_attribution.py',

@@ -376,6 +376,7 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
         # Add the initial chat tab
         self.restore_workspace_tabs()
         GLib.idle_add(self.show_workspace_path_notice)
+        GLib.idle_add(self.show_chat_recovery_notice)
         self.refresh_context_indicator()
 
         def build_model_popup():

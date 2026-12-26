@@ -46,14 +46,13 @@ from .utility.profile_settings import (
 from .utility.source_attribution import format_source_context
 from .constants import AVAILABLE_INTEGRATIONS, AVAILABLE_WEBSEARCH, AVAILABLE_IMAGE_GENERATORS, DIR_NAME, SCHEMA_ID, PROMPTS, AVAILABLE_STT, AVAILABLE_TTS, AVAILABLE_LLMS, AVAILABLE_RAGS, AVAILABLE_PROMPTS, AVAILABLE_MEMORIES, AVAILABLE_EMBEDDINGS, AVAILABLE_INTERFACES, SETTINGS_GROUPS, restore_handlers, restore_prompts
 import threading
-import pickle
-import tempfile
 import json
 import datetime
 import uuid as uuid_lib
 from .extensions import ExtensionLoader
 from .utility import override_prompts
 from .utility.strings import build_chat_title, clean_bot_response, clean_prompt, count_message_tokens, count_tokens, extract_reasoning_content, get_edited_messages, remove_thinking_blocks
+from .utility.chat_store import ChatStore
 from .utility.context_manager import CacheContextManager, ContextManager, TrimResult
 from .utility.usage_tracker import get_usage_tracker
 from .utility.replacehelper import PromptFormatter, replace_variables_dict
@@ -612,12 +611,14 @@ class NewelleController(WorkspaceController):
         self.config_dir = GLib.get_user_config_dir()
         self.data_dir = GLib.get_user_data_dir()
         self.cache_dir = GLib.get_user_cache_dir()
-        self.chats_path = os.path.join(os.path.dirname(self.data_dir), "datachats.pkl")
+        self.legacy_chats_path = os.path.join(os.path.dirname(self.data_dir), "datachats.pkl")
         if not is_flatpak():
             self.config_dir = os.path.join(self.config_dir, DIR_NAME)
             self.data_dir = os.path.join(self.config_dir, DIR_NAME)
             self.cache_dir = os.path.join(self.cache_dir, DIR_NAME)
-            self.chats_path = os.path.join(self.data_dir, "chats.pkl")
+            self.legacy_chats_path = os.path.join(self.data_dir, "chats.pkl")
+        self.chats_path = os.path.join(self.data_dir, "chats.sqlite3")
+        self.chat_backups_dir = os.path.join(self.data_dir, "chat_backups")
 
         self.pip_path = os.path.join(self.config_dir, "pip")
         self.models_dir = os.path.join(self.config_dir, "models")
@@ -660,39 +661,35 @@ class NewelleController(WorkspaceController):
             self.extensionloader.set_ui_controller(ui_controller)
             self.integrationsloader.set_ui_controller(ui_controller)
 
-    def _ensure_chats_dict(self, raw):
-        """Convert loaded data to dict format. Handles retrocompatibility with old list format."""
-        if isinstance(raw, dict) and "chats" in raw:
-            self.chats = raw["chats"]
-            self.next_chat_id = raw.get(
-                "next_chat_id",
-                max(self.chats.keys(), default=0) + 1
-            )
-            self.folders = raw.get("folders", {})
-            self.next_folder_id = raw.get("next_folder_id", 0)
-            self.workspace_storage.drafts = {
-                chat_id: draft for chat_id, draft in raw.get("drafts", {}).items()
-                if chat_id in self.chats
-            }
-            return
-        # Old list format
-        self.chats = {i: entry for i, entry in enumerate(raw)}
-        self.next_chat_id = len(self.chats)
-        self.folders = {}
-        self.next_folder_id = 0
+    def _apply_loaded_chats(self, raw):
+        """Use the history returned by the chat store."""
+        self.chats = raw["chats"]
+        self.next_chat_id = raw.get(
+            "next_chat_id",
+            max(self.chats.keys(), default=0) + 1
+        )
+        self.folders = raw.get("folders", {})
+        self.next_folder_id = raw.get("next_folder_id", 0)
+        self.workspace_storage.drafts = {
+            chat_id: draft for chat_id, draft in raw.get("drafts", {}).items()
+            if chat_id in self.chats
+        }
 
     def load_chats(self, chat_id):
         """Load chats"""
-        self.filename = "chats.pkl"
+        self.filename = os.path.basename(self.chats_path)
         if self.workspace_storage.loaded:
             self.load_workspaces({})
             return
-        raw = {}
-        if os.path.exists(self.chats_path):
-            with open(self.chats_path, 'rb') as f:
-                raw = pickle.load(f)
-            self._ensure_chats_dict(raw)
+        store = ChatStore(self.chats_path, self.chat_backups_dir, self.legacy_chats_path)
+        raw = store.load()
+        # Assigned only after a successful load: saving an application state
+        # without the stored history would erase it.
+        self.workspace_storage.chat_store = store
+        if raw is not None:
+            self._apply_loaded_chats(raw)
         else:
+            raw = {}
             self.chats = {0: {"name": _("Chat ") + "1", "chat": [], "name_is_default": True}}
             self.next_chat_id = 1
             self.folders = {}
@@ -713,17 +710,18 @@ class NewelleController(WorkspaceController):
         self.load_workspaces(raw)
 
     def save_chats(self):
-        """Save chats without exposing a partially written storage file."""
+        """Write the changed chats to the database in one transaction."""
         storage = self.workspace_storage
+        if storage.chat_store is None:
+            return
         with self.workspace_lock:
-            # Serialize under the workspace lock for a consistent snapshot, but
-            # write and fsync outside it: on large histories the disk flush
-            # takes ~100 ms and would otherwise stall every thread (and the UI)
-            # waiting for the lock.
+            # Take a consistent snapshot under the workspace lock, but encode
+            # and write outside it: the disk flush would otherwise stall every
+            # thread (and the UI) waiting for the lock.
             if storage.save_timer is not None:
                 storage.save_timer.cancel()
                 storage.save_timer = None
-            payload = pickle.dumps({
+            snapshot = storage.chat_store.snapshot({
                 "workspaces": self.workspaces,
                 "active_workspace_id": getattr(self, "history_selection_controller", self).active_workspace_id,
                 "chats": self.chats,
@@ -739,43 +737,17 @@ class NewelleController(WorkspaceController):
             generation = storage.save_generation
         with self.save_lock:
             if generation > storage.saved_generation:
-                self._write_chats_file(payload)
+                storage.chat_store.save(snapshot)
                 storage.saved_generation = generation
         if not self.workspace_storage.refresh_pending:
             self.workspace_storage.refresh_pending = True
             GLib.idle_add(self._refresh_workspace_windows)
 
-    def _write_chats_file(self, payload: bytes):
-        storage_dir = os.path.dirname(self.chats_path) or "."
-        storage_name = os.path.basename(self.chats_path)
-        temporary_path = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=storage_dir,
-                prefix=f".{storage_name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as temporary_file:
-                temporary_path = temporary_file.name
-                temporary_file.write(payload)
-                temporary_file.flush()
-                os.fsync(temporary_file.fileno())
-
-            os.replace(temporary_path, self.chats_path)
-            temporary_path = None
-        finally:
-            if temporary_path is not None:
-                try:
-                    os.unlink(temporary_path)
-                except FileNotFoundError:
-                    pass
-
     def schedule_save(self):
         """Persist chats soon, off the calling thread.
 
         Frequent edits (each message, tool step or draft) are merged into one
-        write. Use ``save_chats`` when the file must be on disk before
+        write. Use ``save_chats`` when the changes must be on disk before
         continuing, e.g. on shutdown.
         """
         storage = self.workspace_storage
@@ -2238,7 +2210,7 @@ class NewelleController(WorkspaceController):
         save_live_settings_to_profiles(self.settings, profiles, self.current_profile, SETTINGS_GROUPS)
         self._save_profiles(profiles)
     
-    def export_profile(self, profile_name, remove_passwords=False, export_propic=False):
+    def export_profile(self, profile_name, remove_passwords=False, export_propic=False, export_skills=False):
         """Export a profile
 
         Args:
@@ -2250,6 +2222,11 @@ class NewelleController(WorkspaceController):
         if profile is None:
             return {}
         else:
+            profile.pop("skill_files", None)
+            if export_skills:
+                values = resolve_profile_settings(profiles, profile_name, SETTINGS_GROUPS)
+                skills_settings = json.loads(values.get("skills-settings", "{}"))
+                profile["skill_files"] = self.skill_manager.export_files(skills_settings)
             if remove_passwords:
                 profile["settings"] = self.handlers.remove_passwords(profile["settings"])
             if export_propic and profile["picture"] is not None:
@@ -2259,12 +2236,16 @@ class NewelleController(WorkspaceController):
             profile["name"] = profile_name
             return profile
 
-    def import_profile(self, js):
+    def import_profile(self, js, import_skills=False):
         """Import a profile
 
         Args:
             json (): json to import
         """
+        js = js.copy()
+        files = js.pop("skill_files", None)
+        if import_skills and files:
+            self.skill_manager.import_files(files, self.skills_path)
         self.newelle_settings.profile_settings[js["name"]] = js
         if self.newelle_settings.profile_settings[js["name"]]["picture"] is not None:
             image_str = self.newelle_settings.profile_settings[js["name"]]["picture"]
