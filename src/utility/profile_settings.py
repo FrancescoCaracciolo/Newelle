@@ -172,6 +172,9 @@ def resolve_profile_settings(profiles: dict, name: str, settings_groups: dict, r
         saved = (profiles.get(owner) or {}).get("settings") or {}
         if group == "wakeword":
             saved = _with_wakeword_voice_pill(saved)
+        if group == "memory":
+            # Older owners have no lorebook keys. Never inherit the previous live profile's books.
+            saved = {"lorebooks": [], "lorebook-depth": 4, "lorebook-budget": 1024, **saved}
         for key in get_group_keys(group, settings_groups):
             if key in saved:
                 values[key] = saved[key]

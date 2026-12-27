@@ -32,6 +32,7 @@ from .markuptextview import MarkupTextView
 from .tool import ToolWidget, ToolCallSlot, ToolCallsGroupWidget
 from .sources import SourceChip, SourcesButton
 from ...tools import CALL_TOOL, TOOL_SEARCH, ToolResult
+from ...lorebooks import PROPOSE_LORE
 from ...ui import apply_css_to_widget, append_image_codeblock
 
 
@@ -53,6 +54,7 @@ class Message(Gtk.Box):
         self.chunk_uuid = chunk_uuid if chunk_uuid else (uuid.uuid4().int if not restore else 0)
         self.restore = restore
         self.native_tool_scope = None
+        self.lore_origin = None
         self.thinking_widget = None
         self.pending_execution_copyboxes = set()
         self.citation_sources = []
@@ -1376,6 +1378,11 @@ class Message(Gtk.Box):
         def current_group():
             return slot.group if slot is not None else group
 
+        def execute(target, args):
+            if target.name == PROPOSE_LORE:
+                args = {**args, "_origin": self.lore_origin}
+            return target.execute(**{**args, "msg_uuid": msg_uuid, "tool_uuid": tool_uuid, "chat_id": chat_id})
+
         def run_tool():
             effective_tool = tool
             fallback_schema = None
@@ -1434,8 +1441,7 @@ class Message(Gtk.Box):
                         )
                         if current_group() is not None:
                             current_group().set_slot_tool(slot, effective_tool)
-                        tool_kwargs = {**args, "msg_uuid": msg_uuid, "tool_uuid": tool_uuid, "chat_id": chat_id}
-                        result = effective_tool.execute(**tool_kwargs)
+                        result = execute(effective_tool, args)
                     except Exception as e:
                         tool_failed = True
                         result = ToolResult()
@@ -1457,8 +1463,7 @@ class Message(Gtk.Box):
                         result = redirect
                     else:
                         try:
-                            tool_kwargs = {**args, "msg_uuid": msg_uuid, "tool_uuid": tool_uuid, "chat_id": chat_id}
-                            result = tool.execute(**tool_kwargs)
+                            result = execute(tool, args)
                         except Exception as e:
                             tool_failed = True
                             result = ToolResult()

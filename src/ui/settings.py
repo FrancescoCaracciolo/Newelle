@@ -21,6 +21,7 @@ from ..utility.mcp_config import MCPConfigError, parse_mcp_servers_json
 from .dependency_manager import DependencyManagerWindow
 from .extension import ExtensionPage
 from .interfaces import InterfacesPage
+from .lorebooks import LorebooksDialog
 from .usage import UsagePage
 from .extra_settings import ExtraSettingsBuilder
 from .settings_search import SettingsSearch
@@ -184,6 +185,16 @@ class Settings(Adw.Window):
         self.settings.bind("secondary-llm-vision", vision_switch, 'active', Gio.SettingsBindFlags.DEFAULT)
         self.SECONDARY_LLM.add(vision_row)
 
+        lorebooks = Adw.PreferencesGroup()
+        row = Adw.ActionRow(title=_("Lorebooks"), activatable=True,
+                            subtitle=_("Manage reusable facts, keyword matching and pinned entries"))
+        row.add_prefix(Gtk.Image(icon_name="accessories-dictionary-symbolic"))
+        row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
+        row.connect("activated", lambda *_: LorebooksDialog(
+            self.controller, self.window.get_active_chat_tab() if self.window else None
+        ).present(self))
+        lorebooks.add(row)
+        self.MemoryPage.add(lorebooks)
         self.KNOWLEDGE = Adw.PreferencesGroup(title=_('Advanced LLM Settings'))
         self.MemoryPage.add(self.KNOWLEDGE)
         

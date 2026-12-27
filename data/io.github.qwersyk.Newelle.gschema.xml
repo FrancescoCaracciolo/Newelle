@@ -13,6 +13,9 @@
         <key name="virtualization" type="b">
             <default>true</default>
         </key>
+        <key name="lorebooks" type="as"><default>[]</default></key>
+        <key name="lorebook-depth" type="i"><range min="1" max="100"/><default>4</default></key>
+        <key name="lorebook-budget" type="i"><range min="1" max="131072"/><default>1024</default></key>
         <key name="memory" type="i">
             <default>10</default>
         </key>

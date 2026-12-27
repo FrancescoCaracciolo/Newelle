@@ -168,6 +168,15 @@ class PromptDetailsDialog(Adw.Dialog):
         content.append(self._build_input_group())
         if self.sections:
             content.append(self._build_sections_group())
+        if entry.get("LorebookDetails"):
+            group = Adw.PreferencesGroup(title=_("Lorebooks"))
+            for item in entry["LorebookDetails"]:
+                status = (_("Skipped: {0}").format(item["skipped"]) if item["skipped"] else _("Included"))
+                group.add(Adw.ActionRow(
+                    title=f'{item["book"]} · {item["title"]}', use_markup=False,
+                    subtitle=_("{0} · {1} · {2} tokens").format(status, item["reason"], item["tokens"]),
+                ))
+            content.append(group)
         content.append(self._build_cost_group())
         content.append(self._build_output_group())
         performance = self._build_performance_group()

@@ -820,7 +820,8 @@ SETTINGS_GROUPS = {
         },
         "memory": {
             "title": _("Memory"),
-            "settings": ["memory-on", "memory-settings", "memory-model"],
+            "settings": ["memory-on", "memory-settings", "memory-model",
+                         "lorebooks", "lorebook-depth", "lorebook-budget"],
             "description": _("Memory settings"),
         },
         "websearch": {

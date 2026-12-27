@@ -2671,6 +2671,8 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
             workspace_id=parent_chat.get("workspace_id"),
         )
         self.chats[new_chat_id]["chat"] = branched_messages
+        if "lorebooks" in parent_chat:
+            self.chats[new_chat_id]["lorebooks"] = list(parent_chat["lorebooks"])
         self.chats[new_chat_id]["branched_from"] = parent_id
         self.chat_id = new_chat_id
 
@@ -3258,6 +3260,8 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
             workspace_id=source_chat.get("workspace_id"),
         )
         self.chats[new_chat_id]["chat"] = source_chat["chat"][:]
+        if "lorebooks" in source_chat:
+            self.chats[new_chat_id]["lorebooks"] = list(source_chat["lorebooks"])
         self.chats[new_chat_id]["branched_from"] = source_chat.get("id")
         self.controller.schedule_save()
         self.update_history()

@@ -8,6 +8,7 @@ import re
 import copy
 
 from .tools import CALL_TOOL, Command, NativeToolScope, Tool, ToolRegistry, ToolResult
+from .lorebooks import PROPOSE_LORE, REFERENCE_HEADER, Library, LoreTurn
 from .skills import SkillManager
 from .modes import ModeManager, DEFAULT_MODE_NAME
 from .workspaces import WorkspaceController, WorkspaceStorage, shared_workspace_property, workspace_request, workspace_storage
@@ -471,20 +472,7 @@ class NewelleController(WorkspaceController):
         if chat_id in self.chats:
             workspace_id = self.chats[chat_id].get("workspace_id", workspace_id)
         workspace = self.workspaces.get(workspace_id, self.active_workspace)
-        settings = SettingsSnapshot(self.settings)
-
-        # A workspace may link a profile.  Apply its persisted group values to
-        # the request snapshot without changing the live GSettings object.
-        try:
-            profiles = json.loads(self.settings.get_string("profiles"))
-        except (TypeError, ValueError, json.JSONDecodeError):
-            profiles = {}
-        profile_name = workspace.get("profile")
-        if profile_name and profile_name in profiles:
-            # Live values are newer than the saved snapshot of the active profile.
-            if profile_name != self.settings.get_string("current-profile"):
-                settings.overlay(resolve_profile_settings(profiles, profile_name, SETTINGS_GROUPS))
-            settings.set_string("current-profile", profile_name)
+        settings = self.workspace_profile_snapshot(workspace)
         settings.set_string("path", os.path.expanduser(workspace.get("path") or self.settings.get_string("path")))
         settings.set_string("current-mode", workspace.get("mode", DEFAULT_MODE_NAME))
 
@@ -546,6 +534,17 @@ class NewelleController(WorkspaceController):
             "mode_manager": mode_manager,
             "skill_manager": request_skill_manager,
         }
+
+    def workspace_profile_snapshot(self, workspace):
+        settings = SettingsSnapshot(self.settings)
+        profile = workspace.get("profile")
+        # Live values are newer than the saved snapshot of the active profile.
+        if profile and profile != self.settings.get_string("current-profile"):
+            profiles = self._load_profiles()
+            if profile in profiles:
+                settings.overlay(resolve_profile_settings(profiles, profile, SETTINGS_GROUPS))
+                settings.set_string("current-profile", profile)
+        return settings
 
     def _request_context(self):
         return getattr(self.workspace_local, "context", None)
@@ -618,6 +617,7 @@ class NewelleController(WorkspaceController):
             self.cache_dir = os.path.join(self.cache_dir, DIR_NAME)
             self.legacy_chats_path = os.path.join(self.data_dir, "chats.pkl")
         self.chats_path = os.path.join(self.data_dir, "chats.sqlite3")
+        self.lorebooks = Library(self.data_dir)
         self.chat_backups_dir = os.path.join(self.data_dir, "chat_backups")
 
         self.pip_path = os.path.join(self.config_dir, "pip")
@@ -1873,6 +1873,8 @@ class NewelleController(WorkspaceController):
         # Build the new registry on the side: a request running meanwhile
         # keeps seeing the complete previous one instead of a half-filled one.
         tools = ToolRegistry()
+        from .ui.lorebooks import proposal_tool
+        tools.register_tool(proposal_tool())
         self.extensionloader.add_tools(tools)
         self.integrationsloader.add_tools(tools)
         # Add tools from memory and rag handlers
@@ -1905,6 +1907,8 @@ class NewelleController(WorkspaceController):
 
             # Memory tools are meaningless without Long Term Memory, whatever the Mode says
             if tool.tools_group == "Memory" and not request_settings.memory_on:
+                is_enabled = False
+            if tool.name == PROPOSE_LORE and not (request_context or {}).get("lore_review"):
                 is_enabled = False
 
             if is_enabled:
@@ -2535,6 +2539,7 @@ class NewelleController(WorkspaceController):
         chat_id=None,
         current_is_user=False,
         similarity_query=None,
+        reserved_tokens=0,
     ) -> tuple[list[dict[str, str]], TrimResult | None]:
         """Apply saved compaction, then the selected context management policy."""
         request_settings = self._request_settings()
@@ -2544,7 +2549,7 @@ class NewelleController(WorkspaceController):
             chat_id = context.get("chat_id") if context else request_settings.chat_id
         chat_record = self.chats.get(chat_id, {})
         # Reserve the current prompt as well as the system prefix.
-        prompts_token_count = sum(count_tokens(p) for p in prompts) + count_message_tokens(current_message) + 4
+        prompts_token_count = sum(count_tokens(p) for p in prompts) + count_message_tokens(current_message) + 4 + reserved_tokens
 
         max_tokens, suggested_tokens = self.resolve_context_limits(
             request_settings, request_handlers
@@ -2721,20 +2726,8 @@ class NewelleController(WorkspaceController):
         """Return the tool catalog resolved against an optional named Mode."""
         request_settings = self._request_settings()
         tools_settings = request_settings.tools_settings_dict
-        enabled_tools = {}
-        context = self._request_context()
-        mode_manager = context.get("mode_manager") if context else self.mode_manager
-        for tool in self.tools.get_all_tools():
-            enabled = tool.default_on
-            if tool.name in tools_settings and "enabled" in tools_settings[tool.name]:
-                enabled = tools_settings[tool.name]["enabled"]
-            if mode_manager is not None:
-                enabled = mode_manager.resolve_tool_enabled(
-                    tool.name, enabled, mode_name
-                )
-            if tool.tools_group == "Memory" and not request_settings.memory_on:
-                enabled = False
-            enabled_tools[tool.name] = enabled
+        enabled = {tool.name for tool in self.get_enabled_tools(mode_name)}
+        enabled_tools = {tool.name: tool.name in enabled for tool in self.tools.get_all_tools()}
         return self.tools.get_tools_prompt(
             enabled_tools_dict=enabled_tools,
             tools_settings=tools_settings,
@@ -2806,13 +2799,17 @@ class NewelleController(WorkspaceController):
         return context.strip()
 
     def _apply_user_message_prompts(self, history):
-        """Restore saved context only on the request copy of user messages."""
-        return [
-            {**message, "Message": prepend_user_message_context(
-                message["Message"], self._user_message_context(message)
-            )} if message.get("User") == "User" else message
-            for message in history
-        ]
+        """Restore saved user context without carrying earlier lore into a request."""
+        messages = []
+        for message in history:
+            if message.get("User") == "User":
+                message = {**message, "Message": prepend_user_message_context(
+                    message["Message"], self._user_message_context(message)
+                )}
+            elif "LorebookDetails" in message or REFERENCE_HEADER in (message.get("Prompt") or ""):
+                message = {k: v for k, v in message.items() if k not in ("Prompt", "LorebookDetails")}
+            messages.append(message)
+        return messages
 
     def _get_user_message_tool_prompts(self, chat, native_scope=None):
         """Keep native tool schemas available when their prompt is user context."""
@@ -2948,7 +2945,7 @@ class NewelleController(WorkspaceController):
             return _("Tool definitions")
         return _("Extension prompt")
 
-    def _prompt_sections(self, prompts, prompt_titles, history, current_entry) -> list[dict]:
+    def _prompt_sections(self, prompts, prompt_titles, history, current_entry, lore_tokens=0) -> list[dict]:
         """Estimate the request tokens of each section, in the order they are sent."""
         sections = []
         for prompt, title in zip(prompts, prompt_titles):
@@ -2962,6 +2959,9 @@ class NewelleController(WorkspaceController):
         for message in history:
             role = message.get("User", "")
             roles[role] = roles.get(role, 0) + count_message_tokens(message.get("Message", ""))
+        current_is_user = current_entry.get("User") == "User" and not current_entry.get("ToolContext")
+        if lore_tokens and not current_is_user:
+            roles["User"] -= lore_tokens
         if history:
             sections.append({
                 "kind": "history",
@@ -2971,6 +2971,10 @@ class NewelleController(WorkspaceController):
                 "roles": roles,
             })
         message_tokens = count_message_tokens(current_entry.get("Message", ""))
+        if lore_tokens:
+            sections.append({"kind": "context", "title": _("Lorebooks"), "tokens": lore_tokens})
+            if current_is_user:
+                message_tokens -= lore_tokens
         if current_entry.get("User") == "User":
             context = self._user_message_context(current_entry)
             if context:
@@ -2994,8 +2998,80 @@ class NewelleController(WorkspaceController):
         return sections
 
 
+    def _lore_context(self, turn, prompts, history, message, current_is_user, interactive):
+        if not turn or not turn.books:
+            return ""
+        settings = self._request_settings()
+        limit, _suggested = self.resolve_context_limits(settings, self._request_handlers())
+        available = limit - sum(count_tokens(p) for p in prompts) - count_message_tokens(message) - 4
+        # Reserve the history the selected trimming policy cannot evict.
+        if settings.context_mode == "fixed":
+            required = history[-settings.memory:] if settings.memory > 0 else []
+        elif settings.context_mode == "cache":
+            start = len(history)
+            if not current_is_user:
+                while start:
+                    start -= 1
+                    if history[start].get("User") == "User" and not history[start].get("ToolContext"):
+                        break
+            required = history[start:]
+            if start and settings.context_summarization:
+                available -= 64
+        else:
+            required = history[-ContextManager.RECENT_WINDOW:]
+        available -= sum(count_message_tokens(m["Message"]) + 4 for m in required)
+        framing = count_tokens("<context>\n") + count_tokens("\n</context>\n\n")
+        if not current_is_user and settings.context_mode != "cache":
+            framing += ContextManager.TOKEN_OVERHEAD_PER_MSG
+        return turn.render(available - framing, interactive)
+
+    def _trim_request(self, history, prompts, message, chat_id, current_is_user, audio_turn,
+                      lore_turn, interactive=False):
+        query = self.audio_input.audio_context_query(message, audio_turn)
+        lore = self._lore_context(lore_turn, prompts, history, message, current_is_user, interactive)
+        # Reserve lore before trimming, but keep it out of summaries, similarity
+        # queries and checkpoint digests. Only the provider copy gets the text.
+        reserved = 0
+        if lore:
+            original = message
+            if not current_is_user:
+                # Similarity trimming may keep an older user but drop this one.
+                # Mark the target on a copy so we never change an earlier turn.
+                history = list(history)
+                target = uuid_lib.uuid4()
+                original = ""
+                for index in range(len(history) - 1, -1, -1):
+                    entry = history[index]
+                    if entry.get("User") == "User" and not entry.get("ToolContext") and not entry.get("ContextSummary"):
+                        original = entry["Message"]
+                        history[index] = {**entry, "_lore_target": target}
+                        break
+            enriched = prepend_user_message_context(original, lore)
+            reserved = count_message_tokens(enriched) - count_message_tokens(original)
+        history, _trim = self._trim_context(
+            history, prompts, message, chat_id=chat_id, current_is_user=current_is_user,
+            similarity_query=query, reserved_tokens=reserved,
+        )
+        if not lore:
+            return history, message, 0
+        if current_is_user:
+            return history, enriched, reserved
+
+        # A tool continuation ends in a console result or injected tool context.
+        # Rebuild the same prefix on the last real user message, not the result.
+        for entry in reversed(history):
+            if entry.get("_lore_target") == target:
+                del entry["_lore_target"]
+                entry["Message"] = enriched
+                return history, message, reserved
+
+        # A short fixed window can discard the user before the tools finish.
+        context = prepend_user_message_context("", lore)
+        return [{"User": "User", "Message": context}, *history], message, count_message_tokens(context)
+
     @workspace_request
-    def generate_response(self, stream_number_variable, update_callback, chat_id=None, is_current=None):
+    def generate_response(self, stream_number_variable, update_callback, chat_id=None, is_current=None,
+                          lore_turn=None, shared_lore=(), interactive=False):
         """
         Generator for the response.
         Yields (status, data) tuples.
@@ -3009,6 +3085,17 @@ class NewelleController(WorkspaceController):
         try:
             request_settings = self._request_settings()
             effective_chat_id = chat_id if chat_id is not None else request_settings.chat_id
+            if lore_turn is None and effective_chat_id in self.chats:
+                lore_turn = LoreTurn(self.lorebooks, effective_chat_id, self.chats[effective_chat_id],
+                                     request_settings, shared_lore)
+            if lore_turn and (lore_turn.chat_id != effective_chat_id
+                              or self.chats.get(effective_chat_id) is not lore_turn.record):
+                raise ValueError(_("Lorebook turn belongs to a different chat"))
+            context = self._request_context()
+            review = False
+            if context is not None and interactive and lore_turn and lore_turn.books:
+                context["lore_review"] = True
+                review = any(t.name == PROPOSE_LORE for t in self.get_enabled_tools())
             audio_turn = self.audio_input.bind_audio_turn(effective_chat_id, is_current)
             prompts, history, old_history, old_user_prompt, chat, effective_chat_id, prompt_titles, model, native_scope = self.prepare_generation(
                 chat_id=chat_id, audio_turn=audio_turn
@@ -3048,14 +3135,12 @@ class NewelleController(WorkspaceController):
         # Extensions may change both the history and prompts. Trim only their
         # effective result so the context manager's selection is what is sent.
         try:
-            history, _ = self._trim_context(
-                new_history,
-                prompts,
-                request_chat[-1]["Message"],
-                chat_id=effective_chat_id,
-                current_is_user=request_chat[-1].get("User") == "User" and not request_chat[-1].get("ToolContext"),
-                similarity_query=self.audio_input.audio_context_query(request_chat[-1]["Message"], audio_turn),
+            current_is_user = request_chat[-1].get("User") == "User" and not request_chat[-1].get("ToolContext")
+            history, request_message, lore_tokens = self._trim_request(
+                new_history, prompts, request_chat[-1]["Message"], effective_chat_id,
+                current_is_user, audio_turn, lore_turn, review,
             )
+            current_entry = {**request_chat[-1], "Message": request_message}
         except Exception as exc:  # noqa: BLE001 -- Surface provider failures through the generation protocol.
             yield ('error', str(exc))
             return
@@ -3082,9 +3167,8 @@ class NewelleController(WorkspaceController):
                 update_callback(partial_message, *args)
 
             send_history = copy.deepcopy(history)
-            request_message = request_chat[-1]["Message"]
             if native_scope is not None:
-                native_scope.set_request_history(send_history + [request_chat[-1]])
+                native_scope.set_request_history(send_history + [current_entry])
             if is_current is not None and not is_current():
                 return
             self.audio_input.start_audio_transcription(audio_turn)
@@ -3108,7 +3192,7 @@ class NewelleController(WorkspaceController):
             # Post-generation logic
             last_generation_time = time.time() - t1
             
-            prompt_sections = self._prompt_sections(prompts, prompt_titles, history, request_chat[-1])
+            prompt_sections = self._prompt_sections(prompts, prompt_titles, history, current_entry, lore_tokens)
             input_tokens = sum(section["tokens"] for section in prompt_sections)
             provider = getattr(model, "key", "") or type(model).__name__
             try:
@@ -3168,6 +3252,8 @@ class NewelleController(WorkspaceController):
             ),
             'response_metadata': response_metadata,
             'native_tool_scope': native_scope,
+            'lore_turn': lore_turn,
+            'lore_review': review,
             'usage': response_usage,
             'prompt_sections': prompt_sections,
             'provider': provider,
@@ -3339,7 +3425,9 @@ class NewelleController(WorkspaceController):
                 skills_integration.set_skill_manager(active_skill_manager)
 
         system_prompt_was_built = system_prompt is None
+        lore_turn = None
         if system_prompt is None:
+            lore_turn = LoreTurn(self.lorebooks, chat_id, self.chats[chat_id], request_settings)
             _, _, _, _, _, effective_chat_id, _, _, _ = self.prepare_generation(
                 chat_id=chat_id, audio_turn=audio_turn, native_scope=native_scope, model=model
             )
@@ -3492,10 +3580,9 @@ class NewelleController(WorkspaceController):
                     ]
 
                 request_history = self._apply_user_message_prompts(request_history)
-                send_history, _ = self._trim_context(
-                    request_history, request_system_prompt, prompt,
-                    chat_id=chat_id, current_is_user=current_is_user,
-                    similarity_query=self.audio_input.audio_context_query(prompt, audio_turn),
+                send_history, prompt, _lore_tokens = self._trim_request(
+                    request_history, request_system_prompt, prompt, chat_id,
+                    current_is_user, audio_turn, lore_turn,
                 )
                 if native_scope is not None:
                     native_scope.set_request_history(send_history + ([console_prompt] if console_prompt else []))
@@ -3894,6 +3981,9 @@ class NewelleSettings:
         self.embedding_model = self.settings.get_string("embedding-model")
         self.embedding_settings = self.settings.get_string("embedding-settings")
         self.memory_on = self.settings.get_boolean("memory-on")
+        self.lorebooks = self.settings.get_strv("lorebooks")
+        self.lorebook_depth = self.settings.get_int("lorebook-depth")
+        self.lorebook_budget = self.settings.get_int("lorebook-budget")
         self.memory_model = self.settings.get_string("memory-model")
         self.memory_settings = self.settings.get_string("memory-settings")
         self.rag_on = self.settings.get_boolean("rag-on")

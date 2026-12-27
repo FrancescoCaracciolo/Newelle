@@ -24,6 +24,7 @@ from .mode_switcher import ModeButton
 from .context_indicator import ContextIndicator
 from .documents_reader import DocumentReaderWidget
 from .message import Message
+from ..lorebooks import ChatLorebooks
 from .. import apply_css_to_widget
 from ..shortcuts import QUEUE_MESSAGE_MODIFIERS, STEER_MESSAGE_MODIFIERS
 from ...utility.strings import (
@@ -65,6 +66,8 @@ class ChatTab(Gtk.Box):
         
         self.window = window
         self._chat_id = chat_id
+        self.lore_turn = None
+        self.shared_lore = []
         self.controller = window.controller
         self.tab_page = None  # Will be set after tab is added to TabView
         self._history_needs_population = defer_history
@@ -891,6 +894,15 @@ class ChatTab(Gtk.Box):
             row.append(switch)
             container.append(row)
         
+        def open_lorebooks(*_):
+            popover = container.get_ancestor(Gtk.Popover)
+            if popover:
+                popover.popdown()
+            ChatLorebooks(self).present(self)
+
+        lorebooks = Gtk.Button(label=_("Lorebooks"))
+        lorebooks.connect("clicked", open_lorebooks)
+        container.append(lorebooks)
         self.quick_toggles_box = container
         self.quick_toggles_popover.set_child(container)
         self.quick_toggles.set_popover(self.quick_toggles_popover)
@@ -1354,6 +1366,8 @@ class ChatTab(Gtk.Box):
         
         # Update internal chat_id
         self._response_start_index = None
+        self.shared_lore.clear()
+        self.lore_turn = None
         self._chat_id = chat_id
         self.restore_composer_draft(self.controller.workspace_storage.drafts.get(chat_id, {}))
         
@@ -1521,6 +1535,13 @@ class ChatTab(Gtk.Box):
         if manual or self._response_start_index is None:
             self._response_start_index = len(self.chat)
         self._response_in_progress = True
+        if manual:
+            self.lore_turn = None
+        lore_turn = self.lore_turn
+        shared_lore = ()
+        if lore_turn is None:
+            shared_lore = tuple(self.shared_lore)
+            self.shared_lore.clear()
         
         if manual or not hasattr(self, "_audio_cancel_event"):
             self._audio_cancel_event = threading.Event()
@@ -1558,6 +1579,7 @@ class ChatTab(Gtk.Box):
                 for status, data in self.controller.generate_response(
                     stream_number_variable, self.update_message,
                     chat_id=origin_chat_id, is_current=is_current,
+                    lore_turn=lore_turn, shared_lore=shared_lore, interactive=True,
                 ):
                     if not is_current():
                         break
@@ -1622,7 +1644,9 @@ class ChatTab(Gtk.Box):
         self.last_token_num = (data['input_tokens'], data['output_tokens'])
         self.last_time_to_first_token = data.get('time_to_first_token')
         self.last_time_to_first_token_no_thinking = data.get('time_to_first_token_no_thinking')
+        self.lore_turn = data.get("lore_turn")
         self.last_prompt_details = {
+            "LorebookDetails": self.lore_turn.details if self.lore_turn else [],
             "PromptSections": data.get('prompt_sections'),
             "LLMProvider": data.get('provider'),
             "LLMModel": data.get('model'),
@@ -1668,7 +1692,10 @@ class ChatTab(Gtk.Box):
 
         if message_widget is not None:
             message_widget.native_tool_scope = data.get('native_tool_scope')
+            if data.get("lore_review"):
+                message_widget.lore_origin = (self, self.lore_turn, stream_number_variable, assistant_index)
             message_widget.finish_streaming()
+            message_widget.lore_origin = None
             if self.chat_history.finish_compact_message(message_widget):
                 self.chat_history.remove_message_widget(message_widget)
             GLib.idle_add(self.chat_history.prune_compact_message_row, message_widget)
@@ -1749,6 +1776,7 @@ class ChatTab(Gtk.Box):
         return GLib.SOURCE_REMOVE
 
     def _reset_generation_state(self):
+        self.lore_turn = None
         self._response_in_progress = False
         self._response_start_index = None
         self._applied_steering.clear()
@@ -2001,6 +2029,7 @@ class ChatTab(Gtk.Box):
         self.controller.workspace_storage.pending_messages.pop(self._chat_id, None)
         self._update_send_controls()
         self.controller.cleanup_owner_sessions(self._chat_id)
+        self.shared_lore.clear()
         self.chat.clear()
         self.show_chat()
         self.stream_number_variable += 1

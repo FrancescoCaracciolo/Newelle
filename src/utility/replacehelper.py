@@ -71,31 +71,7 @@ class ReplaceHelper:
         Get the JSON list of tools available to the LLM
         """
         controller = controller or ReplaceHelper.controller
-        context = controller._request_context()
-        newelle_settings = context["newelle_settings"] if context else controller.newelle_settings
-        tools_settings = newelle_settings.tools_settings_dict
-        enabled_tools = {}
-        for tool_name, settings in tools_settings.items():
-             if "enabled" in settings:
-                 enabled_tools[tool_name] = settings["enabled"]
-        # Apply the active Mode's tool overrides (enable/remove/no_change) so
-        # that the {TOOLS} prompt and get_enabled_tools() stay consistent.
-        mode_manager = context["mode_manager"] if context else getattr(controller, "mode_manager", None)
-        if mode_manager is not None:
-            for tool in controller.tools.get_all_tools():
-                base = enabled_tools.get(tool.name, tool.default_on)
-                enabled_tools[tool.name] = mode_manager.resolve_tool_enabled(tool.name, base)
-        for tool in controller.tools.get_all_tools():
-            if tool.tools_group == "Memory" and not newelle_settings.memory_on:
-                enabled_tools[tool.name] = False
-        # Text-mode discovery makes previously compact definitions complete.
-        # Native generation uses its own stable catalog.
-        expanded_tools = getattr(controller, "expanded_tools", None)
-        return controller.tools.get_tools_prompt(
-            enabled_tools_dict=enabled_tools,
-            tools_settings=tools_settings,
-            expanded_tools=expanded_tools,
-        )
+        return controller._get_tools_prompt_for_mode()
 
     @staticmethod
     def get_skills_catalog(controller=None) -> str:

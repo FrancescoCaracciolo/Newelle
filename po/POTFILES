@@ -74,6 +74,7 @@ src/integrations/file_editing.py
 src/integrations/skill_editor.py
 src/integrations/websearch.py
 src/integrations/website_reader.py
+src/lorebooks.py
 src/main.py
 src/modes.py
 src/ui/build_dependency_warning.py
@@ -91,6 +92,7 @@ src/ui/presentation.py
 src/ui/profile.py
 src/ui/scheduled_tasks.py
 src/ui/screenrecorder.py
+src/ui/lorebooks.py
 src/ui/settings.py
 src/ui/settings_search.py
 src/ui/shortcuts.py
