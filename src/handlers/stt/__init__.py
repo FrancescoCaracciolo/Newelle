@@ -10,6 +10,7 @@ from .openaisr_handler import OpenAISRHandler
 from .whispercpp_handler import WhisperCPPHandler
 from .openwakeword_handler import OpenWakeWordHandler
 from .mistral_stt_handler import MistralSTTHandler
+from .tinyasr_handler import TinyASRHandler
 
 __all__ = [
     "STTHandler",
@@ -24,4 +25,5 @@ __all__ = [
     "WhisperCPPHandler",
     "OpenWakeWordHandler",
     "MistralSTTHandler",
+    "TinyASRHandler",
 ]

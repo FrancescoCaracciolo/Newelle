@@ -12,6 +12,7 @@ class STTHandler(Handler):
     """Every STT Handler should extend this class"""
     key = ""
     schema_key = "stt-settings"
+    live_transcription_default = False
 
     def set_secondary_settings(self, secondary: bool):
         """Set the secondary settings for the STT"""
@@ -41,7 +42,9 @@ class STTHandler(Handler):
         return (
             not self.is_secondary()
             and self.supports_live_transcription()
-            and self.get_setting("live-transcription", False, False) is True
+            and self.get_setting(
+                "live-transcription", False, self.live_transcription_default
+            ) is True
         )
 
     async def transcribe_stream(self, chunks, sample_rate: int, on_partial) -> str | None:
@@ -59,7 +62,7 @@ class STTHandler(Handler):
                 ExtraSettings.ToggleSetting(
                     "live-transcription", _("Live transcription"),
                     _("Show words as you speak by transcribing during recording"),
-                    False,
+                    self.live_transcription_default,
                 )
             ]
         return []

@@ -201,6 +201,7 @@ stt_sources = [
   'handlers/stt/vosk_handler.py',
   'handlers/stt/openwakeword_handler.py',
   'handlers/stt/mistral_stt_handler.py',
+  'handlers/stt/tinyasr_handler.py',
 ]
 
 embedding_sources = [  
