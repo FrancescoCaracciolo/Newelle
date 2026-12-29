@@ -320,6 +320,7 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
         self.main.set_content(Adw.NavigationPage(child=self.chat_panel, title=_("Chat")))
         self.main.set_show_sidebar(not self.settings.get_boolean("hide-history-on-launch"))
         self.main.set_name("visible" if self.main.get_show_sidebar() else "hide")
+        self._sync_window_controls()
         self.main.connect("notify::show-sidebar", lambda x, _ : self.left_panel_toggle_button.set_active(self.main.get_show_sidebar()))
         # Canvas panel
         self.build_canvas()
@@ -2587,10 +2588,14 @@ class MainWindow(WorkspaceWindow, Adw.ApplicationWindow):
             self.chat_panel_header.set_show_end_title_buttons(
                 not self.main_program_block.get_show_sidebar()
             )
-            self.chat_header.set_show_start_title_buttons(True)
         else:
             self.chat_panel_header.set_show_end_title_buttons(False)
-            self.chat_header.set_show_start_title_buttons(False)
+        self._sync_window_controls()
+
+    def _sync_window_controls(self):
+        history_visible = self.main.get_show_sidebar()
+        self.chat_panel_header.set_show_start_title_buttons(history_visible)
+        self.chat_header.set_show_start_title_buttons(not history_visible)
 
     # Chat management
     def continue_message(self, button):
